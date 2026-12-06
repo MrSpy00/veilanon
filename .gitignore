@@ -179,3 +179,10 @@ supabase/.temp/
 .antigravity/
 .commandcode/
 scratch/
+
+# ── Private security notes (never published) ────────────────────────────────
+# Audit findings, pentest notes and remediation plans stay local only.
+.private/
+*SECURITY_FINDINGS*.md
+*PENTEST*.md
+*VULN*.md
