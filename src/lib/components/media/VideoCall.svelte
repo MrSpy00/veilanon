@@ -601,11 +601,6 @@
     transform: translateX(-50%) translateY(0);
   }
 
-  .veil-vc-empty-hint.faded {
-    opacity: 0;
-    visibility: hidden;
-  }
-
   @keyframes veil-hint-enter {
     from { opacity: 0; transform: translateX(-50%) translateY(10px); }
     to { opacity: 1; transform: translateX(-50%) translateY(0); }

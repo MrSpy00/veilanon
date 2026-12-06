@@ -18,7 +18,7 @@
   import VideoCall from '../media/VideoCall.svelte';
   import type { Message } from '$lib/stores/messages';
 
-  let { channelId, isDm = false } = $props<{ channelId: string; isDm?: boolean }>();
+  let { channelId, isDm = false }: { channelId: string; isDm?: boolean } = $props();
 
   const messages = $derived($messageStore);
   const auth = $derived($authStore);

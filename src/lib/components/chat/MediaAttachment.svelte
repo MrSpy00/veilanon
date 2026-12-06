@@ -15,7 +15,7 @@
     fileName?: string | null;
   }
 
-  let { attachment } = $props<{ attachment: Attachment }>();
+  let { attachment }: { attachment: Attachment } = $props();
 
   let dataUrl = $state<string | null>(null);
   let blobUrl = $state<string | null>(null);

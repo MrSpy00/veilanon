@@ -31,12 +31,12 @@
     fileName?: string | null;
   }
 
-  let { message, grouped = false, isOwn = false, groupStart = false } = $props<{
+  let { message, grouped = false, isOwn = false, groupStart = false }: {
     message: Message;
     grouped?: boolean;
     isOwn?: boolean;
     groupStart?: boolean;
-  }>();
+  } = $props();
 
   const auth = $derived($authStore);
   const spaces = $derived($spaceStore);

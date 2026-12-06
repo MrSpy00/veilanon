@@ -225,7 +225,8 @@ Teknik detaylar için belgeleri inceleyin:
 ### Gereksinimler
 
 - [Rust](https://rustup.rs/) (kararlı 1.80+ toolchain)
-- [Node.js](https://nodejs.org/) 22+ ve `npm`
+- [Node.js](https://nodejs.org/) 22.17+ ve `npm`
+- [Rust](https://rustup.rs/) 1.82+ (Tauri 2)
 - Platform SDK'ları:
   - **Windows:** Microsoft Visual Studio C++ Build Tools & WebView2
   - **macOS:** Xcode Command Line Tools

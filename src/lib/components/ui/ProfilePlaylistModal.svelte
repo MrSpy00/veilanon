@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { profilePlaylistStore, type PlaylistItem } from '$lib/stores/profilePlaylist';
   import Icon from '$lib/components/ui/Icon.svelte';
@@ -20,7 +21,8 @@
     onAddViaCamera,
   }: Props = $props();
 
-  let activeTab = $state<'avatar' | 'banner'>(initialTab);
+  // `initialTab` is a starting tab only: once open, the user's own clicks own the state.
+  let activeTab = $state<'avatar' | 'banner'>(untrack(() => initialTab));
   let newName = $state('');
   let newUrl = $state('');
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -237,7 +239,9 @@
   <div
     class="veil-modal-content veil-playlist-modal"
     onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => { if (e.key === 'Escape') onClose(); }}
     role="dialog"
+    tabindex="-1"
     aria-labelledby="playlist-modal-title"
     aria-modal="true"
   >

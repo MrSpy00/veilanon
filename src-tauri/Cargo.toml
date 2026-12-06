@@ -30,7 +30,6 @@ tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-process = "2"
-tauri-plugin-updater = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
@@ -87,7 +86,7 @@ jsonwebtoken = "9"
 # SQLCipher (vendored OpenSSL) requires perl/nasm and is not portable to all
 # dev machines. veilanon uses bundled SQLite + application-layer AES-256-GCM
 # over sensitive columns (see db::cipher); SQLCipher stays a drop-in option.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # ── OS Keychain (Credential Store) ───────────────────────────────────────────
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native", "sync-secret-service", "crypto-rust"] }
@@ -98,7 +97,6 @@ url = "2"
 
 # ── UUID / ID Generation ─────────────────────────────────────────────────────
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-ulid = { version = "1", features = ["serde"] }
 
 # ── Time ─────────────────────────────────────────────────────────────────────
 chrono = { version = "0.4", features = ["serde"] }
@@ -114,7 +112,6 @@ tracing-appender = "0.2"
 
 # ── Compression ──────────────────────────────────────────────────────────────
 flate2 = "1"
-zstd = "0.13"
 
 # ── Regex / Text ──────────────────────────────────────────────────────────────
 regex = "1"
@@ -131,8 +128,8 @@ sysinfo = "0.31"
 # Media permission auto-grant: microphone/camera/screen prompts are answered
 # by the app itself so the WebView2 permission dialog never appears.
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.38"
-windows-core = "0.61"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [features]
 default = ["custom-protocol"]

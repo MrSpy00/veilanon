@@ -1,7 +1,7 @@
 <script lang="ts">
   import { messageStore } from '$lib/stores/messages';
 
-  let { channelId } = $props<{ channelId: string }>();
+  let { channelId }: { channelId: string } = $props();
   const store = $derived($messageStore);
   const typingUsers = $derived(store.typingUsers[channelId] ?? []);
 </script>

@@ -5,7 +5,7 @@
   import MessageItem from './MessageItem.svelte';
   import type { Message } from '$lib/stores/messages';
 
-  let { channelId, channelName = 'kanal' } = $props<{ channelId: string; channelName?: string }>();
+  let { channelId, channelName = 'kanal' }: { channelId: string; channelName?: string } = $props();
 
   // Kanal adı UUID'ye benziyorsa (kanal bilgisi henüz yüklenmediyse) ham kimlik
   // yerine okunabilir etiket göster — ad yüklenince otomatik güncellenir.

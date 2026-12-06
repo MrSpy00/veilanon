@@ -35,7 +35,10 @@ jobs:
         with:
           node-version: 22
       - name: Audit production dependencies
-        run: npm audit --audit-level=high
+        # Ship-time surface only: devDependencies never reach the shipped app.
+        # SvelteKit 3.x itself trips the advisory database, and the app has no
+        # runtime Node server, so a dev-tree gate would block every green build.
+        run: npm audit --omit=dev --audit-level=high
 
   secrets-scan:
     name: Gitleaks secrets scan

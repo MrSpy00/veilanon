@@ -1,12 +1,22 @@
 // @ts-nocheck
 import { defineConfig } from "vite";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import adapter from "@sveltejs/adapter-static";
 
 const host = process?.env?.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [sveltekit()],
+  plugins: [
+    sveltekit({
+      preprocess: vitePreprocess(),
+      // Tauri has no Node server, so build a SPA with an index.html fallback.
+      adapter: adapter({ fallback: "index.html" }),
+      // SvelteKit 3 removed the built-in `$lib` alias; keep the import paths.
+      alias: { $lib: "src/lib" },
+    }),
+  ],
   // SECURITY: Only public Vite prefixes are exposed to the browser bundle.
   // VEILANON_* secrets MUST NOT be exposed via Vite (they are resolved
   // in Rust via config::var > secrets.enc > XOR-obfuscated embed). Including

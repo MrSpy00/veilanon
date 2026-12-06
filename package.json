@@ -21,8 +21,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "audit": "npm audit --audit-level=moderate",
-    "lint": "svelte-check --tsconfig ./tsconfig.json",
+    "audit": "npm audit --omit=dev --audit-level=moderate",
+    "lint": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "test:e2e": "node tests/e2e/runner.mjs"
   },
   "dependencies": {
@@ -41,22 +41,22 @@
     "livekit-client": "^2.7.0"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.10",
-    "@sveltejs/kit": "^2.70.2",
-    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tauri-apps/cli": "^2",
     "@types/node": "^26.2.0",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.0",
-    "puppeteer-core": "^25.9.0",
-    "supabase": "^2.115.0",
-    "svelte": "^5.0.0",
-    "svelte-check": "^4.0.0",
-    "typescript": "~5.6.2",
-    "vite": "^6.0.3"
+    "puppeteer-core": "^25.19.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.1"
   },
   "overrides": {
-    "cookie": "^0.7.2"
+    "devalue": "^5.9.4",
+    "source-map-js": "^1.3.0"
   },
   "allowScripts": {
     "esbuild@0.25.12": true

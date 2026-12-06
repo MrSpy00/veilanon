@@ -15,10 +15,10 @@
   import type { Message } from '$lib/stores/messages';
   import { detectDomains, containsUnsuppressedLink } from '$lib/utils/domainDetector';
 
-  let { channelId, placeholder = 'Mesaj yaz...' } = $props<{
+  let { channelId, placeholder = 'Mesaj yaz...' }: {
     channelId: string;
     placeholder?: string;
-  }>();
+  } = $props();
 
   const ui = $derived($uiStore);
   const auth = $derived($authStore);
