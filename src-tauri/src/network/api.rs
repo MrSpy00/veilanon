@@ -459,6 +459,29 @@ impl ApiClient {
         Ok(())
     }
 
+    /// Call a Supabase Edge Function (`/functions/v1/{name}`) using the
+    /// authenticated user's JWT. Used for server-side LiveKit token minting.
+    pub async fn call_function<T: for<'de> Deserialize<'de>>(
+        &self,
+        function_name: &str,
+        params: &serde_json::Value,
+    ) -> VeilResult<T> {
+        let url = format!("{}/functions/v1/{}", self.base_url, function_name);
+        let resp = self.client
+            .post(&url)
+            .header("apikey", &self.anon_key)
+            .header("Authorization", self.auth_header())
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .json(params)
+            .send()
+            .await?;
+
+        self.check_status(resp.status())?;
+        let result: T = resp.json().await?;
+        Ok(result)
+    }
+
     /// Delete rows matching a filter (device revocation, account cleanup).
     pub async fn delete(&self, table: &str, filter: &str) -> VeilResult<()> {
         let url = format!("{}/rest/v1/{}?{}", self.base_url, table, filter);
@@ -484,5 +507,133 @@ impl ApiClient {
                 Err(VeilError::ServerError { code: s })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct MockResponse {
+        status_line: &'static str,
+        body: &'static str,
+    }
+
+    async fn spawn_mock(resp: MockResponse) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("mock listener");
+        let addr = listener.local_addr().expect("mock addr");
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            loop {
+                let n = socket.read(&mut tmp).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    break;
+                }
+            }
+            if let Some(end) = header_end {
+                let headers = String::from_utf8_lossy(&buf[..end]).to_string();
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower.strip_prefix("content-length:").map(|v| v.trim().to_string())
+                    })
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                while buf.len() < end + content_length {
+                    let n = socket.read(&mut tmp).await.expect("read body");
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.status_line,
+                resp.body.len(),
+                resp.body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write response");
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn test_client(base_url: &str, token: Option<&str>) -> ApiClient {
+        ApiClient {
+            client: ApiClient::build_http_client(None).expect("client"),
+            base_url: base_url.to_string(),
+            anon_key: "test-anon-key".to_string(),
+            access_token: token.map(str::to_string),
+            active_proxy: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn call_function_posts_to_edge_function_with_apikey_and_bearer() {
+        let (base_url, server) = spawn_mock(MockResponse {
+            status_line: "200 OK",
+            body: r#"{"token":"lk-token","url":"wss://livekit.example"}"#,
+        })
+        .await;
+        let client = test_client(&base_url, Some("user-jwt"));
+
+        #[derive(Debug, Deserialize)]
+        struct TokenResponse {
+            token: String,
+            url: String,
+        }
+
+        let result: TokenResponse = client
+            .call_function("livekit-token", &serde_json::json!({"channel_id": "channel-1"}))
+            .await
+            .expect("call_function succeeds");
+        assert_eq!(result.token, "lk-token");
+        assert_eq!(result.url, "wss://livekit.example");
+
+        let request = server.await.expect("mock server");
+        let (head, body) = request.split_once("\r\n\r\n").expect("http request");
+        assert!(
+            head.starts_with("POST /functions/v1/livekit-token HTTP/1.1"),
+            "unexpected request line: {head}"
+        );
+        let lower = head.to_ascii_lowercase();
+        assert!(lower.contains("apikey: test-anon-key"), "missing apikey header: {head}");
+        assert!(
+            lower.contains("authorization: bearer user-jwt"),
+            "missing bearer header: {head}"
+        );
+        let json: serde_json::Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(json["channel_id"], "channel-1");
+    }
+
+    #[tokio::test]
+    async fn call_function_maps_forbidden_response() {
+        let (base_url, server) = spawn_mock(MockResponse {
+            status_line: "403 Forbidden",
+            body: r#"{"error":"not_a_member"}"#,
+        })
+        .await;
+        let client = test_client(&base_url, Some("user-jwt"));
+        let result: VeilResult<serde_json::Value> = client
+            .call_function("livekit-token", &serde_json::json!({"channel_id": "channel-1"}))
+            .await;
+        assert!(matches!(result, Err(VeilError::PermissionDenied)));
+        let _ = server.await;
     }
 }

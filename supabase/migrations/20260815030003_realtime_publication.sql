@@ -34,11 +34,4 @@ begin
   ) then
     alter publication supabase_realtime add table friendships;
   end if;
-
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'channel_members'
-  ) then
-    alter publication supabase_realtime add table channel_members;
-  end if;
 end $$;

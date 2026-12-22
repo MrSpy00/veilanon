@@ -1,8 +1,16 @@
 # veilanon — Veri Envanteri (Data Inventory)
 
-Sistemde saklanan **her** veri alanının nerede durduğu, şifre durumu, kimin erişebildiği, saklama süresi ve silinme davranışı. Şema: `supabase/migrations/0001_initial.sql`.
+Sistemde saklanan **her** veri alanının nerede durduğu, şifre durumu, kimin erişebildiği, saklama süresi ve silinme davranışı. Şema: `supabase/migrations/` (32 migration; Oracle Always Free üzerinde self-hosted Supabase Postgres 17).
 
-## 1. Sunucu tarafı (Supabase / PostgreSQL — kontrol düzlemi)
+> **Self-hosted not (2026-12):** Kontrol düzlemi Oracle Cloud Always Free
+> üzerindeki tek A1 VM'de `self-hosted/v0.8.7` Supabase yığını olarak
+> `api.veilanon.com`'da çalışır. Cloudflare R2, Upstash Redis ve Qdrant bu
+> build'de **kullanılmaz**; R2/B2 yalnızca Oracle dışı `rclone crypt` yedek
+> hedefi olarak önerilir. Bloblar Supabase Storage bucket'larındadır
+> (`files`, `avatars`, `banners`); `r2_key` sütun adı tarihseldir, değer
+> Supabase Storage object path'idir.
+
+## 1. Sunucu tarafı (Oracle Always Free — self-hosted Supabase / PostgreSQL 17, kontrol düzlemi)
 
 | Alan | Tablo | Şifre durumu | Erişim (RLS) | Saklama | Silinme |
 | --- | --- | --- | --- | --- | --- |
@@ -32,12 +40,15 @@ Sistemde saklanan **her** veri alanının nerede durduğu, şifre durumu, kimin 
 | `status`, `last_seen_bucket` | presence | düz (saatlik) | tüm oturum açmışlar | canlı | offline'a düşer; hesap silinince cascade |
 | `event_type`, `target_id` | audit_events | düz, **içerik alanı yok** | yalnız service_role | 90 gün (politika) | otomatik temizlik (planlı job) |
 
-## 2. Bulut nesne deposu (R2)
+## 2. Bulut nesne deposu (Supabase Storage — `files`, `avatars`, `banners`)
 
 | Nesne | İçerik | Şifre | Erişim | Saklama |
 | --- | --- | --- | --- | --- |
-| Blob (`r2_key`) | dosya içeriği | **AES-256-GCM (istemcide)** | yükleyen cihaz sahibi (indirme URL'si kısa ömürlü) | `files.expires_at` veya operatör politikası |
-| Avatar (ops.) | görsel | public okuma | genel | profil ömrü |
+| Dosya blobu (`files` bucket, `files.r2_key` sütununda object path) | dosya içeriği | **AES-256-GCM (istemcide)** | bucket policy: public read (obje yolu rastgele UUID; içerik şifreli) — indirme `/storage/v1/object/public/files/...` | `files.expires_at` veya operatör politikası |
+| Avatar (`avatars` bucket) | görsel | public okuma (bucket public) | genel | profil ömrü |
+| Banner (`banners` bucket) | görsel | public okuma (bucket public) | genel | profil ömrü |
+
+Bucket'lar: `files` (50 MB limit), `avatars` (10 MB, image/*), `banners` (15 MB, image/*). Storage API volume'u `/opt/veilanon/supabase/volumes/storage` altındadır; RLS `storage.objects` üzerinde 12 policy (bucket başına read/insert/update/delete) ile uygulanır.
 
 ## 3. Yerel (istemci)
 
@@ -77,26 +88,29 @@ Sistemde saklanan **her** veri alanının nerede durduğu, şifre durumu, kimin 
 | `device_keys` | — | keychain referansı | ham anahtar SQLite'da asla durmaz |
 | `space_cache` | space/channel/role kopyaları | düz | sunucudaki düz metadata'nın aynısı |
 
-## 7. R2 yaşam döngüsü
+## 7. Supabase Storage yaşam döngüsü
 
-- Yükleme: presigned URL yerine istemci doğrudan S3 uyumlu yükleme yapar (R2), `r2_key` sonradan `files` tablosuna kaydedilir.
-- İndirme: kısa ömürlü (15 dk) imzalı URL; URL'de dosya adı yoktur.
-- Silme: `files` satırı silinince blob operatörün zamanlanmış job'u ile temizlenir (varsayılan: 30 gün bekletme, geri dönüş penceresi).
-- Avatar blob'ları ayrı önekte (`avatars/`) tutulur ve `avatar_hash` ile isimlendirilir — ad yok, yalnızca hash.
+- Yükleme: istemci `POST /storage/v1/object/files/<path>` (Authorization: Bearer user JWT + `apikey`) ile şifreli blob'u doğrudan Supabase Storage'a yükler; `files` tablosuna `r2_key` (object path) + `size_bytes` + `content_key_ciphertext` yazılır.
+- İndirme: public bucket yolu `/storage/v1/object/public/files/<path>` veya authenticated/public object yolu; obje adı rastgele UUID'dir, dosya adı yoktur.
+- Silme: `DELETE /storage/v1/object/files/<path>` (bucket policy delete) veya Storage API; silinmiş obje public GET'te 400/404 döner.
+- Avatar/banner blob'ları ayrı bucket'larda (`avatars`, `banners`) tutulur ve hash/UUID benzeri rastgele anahtarlarla adlandırılır — dosya adı yoktur.
 
 ## 8. Yedekleme politikası
 
 | Veri | Yedek | Şifre |
 | --- | --- | --- |
-| Postgres | operatör günlük yedeği (PITR önerilir) | yedek yalnızca zarf/metadata içerir |
-| R2 | opsiyonel replikasyon | bloblar zaten şifreli |
+| Postgres (self-hosted 17) | operatör günlük yedeği: `pg_dump -Fc --no-owner` + `restore-drill.sh` provası, Oracle dışına (R2/B2) | yedek yalnızca zarf/metadata + auth kimlikleri içerir; `rclone crypt` ile aktarımda şifrelenir |
+| Supabase Storage | günlük `storage.tar.gz` (`volumes/storage`) Oracle dışına | obje içerikleri zaten istemcide AES-256-GCM; arşiv `rclone crypt` ile aktarımda şifrelenir |
+| Sunucu `.env` | `env.txt` (secret içerir) Oracle dışına | **yalnızca `rclone crypt`**; asla şifresiz kopyalanmaz |
 | Yerel mağaza | kullanıcıya bırakılır (AD-13 anahtar yedek dosyası) | kullanıcı şifresiyle sarılı |
+
+> Yedek hedefi Oracle Object Storage değil, Oracle dışı R2/B2 + `rclone crypt`'tir. Yedek içeriği `db.dump`, `storage.tar.gz`, `env.txt`, `SHA256SUMS` dosyalarından oluşur; `backup.sh` / `restore-drill.sh` `infra/oracle/scripts/` altındadır.
 
 Yedekten geri dönüşte içerik kaybı olmaz; anahtar kaybında içerik kalıcı olarak kapanır (tasarlanmış davranış).
 
 ## 9. Alanlar ↔ belgeler eşleme
 
-- Şema → `supabase/migrations/0001_initial.sql`
+- Şema → `supabase/migrations/` (en güncel şema; `20260815030000_initial.sql` + sonraki migration'lar)
 - Matris → `docs/PRIVACY_SCOPE.md` (bölüm 1)
 - Anahtar yönetimi → `docs/CRYPTO_DECISIONS.md` (AD-11, AD-12, AD-13)
 - Silme davranışı → FK kuralları bu dosya bölüm 1 + THREAT_MODEL bölüm 5

@@ -11,10 +11,10 @@ Bu belge "E2EE" etiketinin neyi kapsadığını, neyi kapsamadığını alan ala
 | Mesaj zamanı | evet (`server_received_at`, `client_created_at`) | — | Metadata (saat kovası uygulanmaz, zamanlama görelidir) |
 | Mesaj boyutu | evet (ciphertext uzunluğu) | — | Metadata |
 | Dosya içeriği | yok (şifreli blob) | AES-256-GCM, istemcide | **İçerik E2EE** |
-| Dosya adı | yok (R2 anahtarı UUID'dir) | — | **İçerik E2EE** |
+| Dosya adı | yok (Supabase Storage object path'i rastgele UUID'dir) | — | **İçerik E2EE** |
 | Dosya boyutu | evet (`size_bytes`) | — | Metadata |
 | Kullanıcı adı / görünen ad / avatar | evet (minimal profil) | — | Genel metadata |
-| E-posta / telefon | yalnızca Supabase Auth (operatör de görür) | — | Kimlik |
+| E-posta / telefon | yalnızca self-hosted Supabase Auth (GoTrue, `api.veilanon.com`; operatör de görür) | — | Kimlik |
 | Çevrimiçi durum | evet (saatlik kova) | — | Metadata, saatlik |
 | Üyelikler / roller | evet | — | Metadata |
 | Ses/görüntü içeriği | SFU'da şifresiz (DTLS-SRTP) | LiveKit E2EE planlandı | **Şu an: taşıma şifreli, SFU'ya açık** |
@@ -41,7 +41,7 @@ Bu belge "E2EE" etiketinin neyi kapsadığını, neyi kapsamadığını alan ala
 
 ## 4. Uygulamadaki karşılıklar (denetim noktaları)
 
-1. `supabase/migrations/0001_initial.sql` — `messages` tablosunda düz metin sütunu yoktur; `files` tablosunda ad sütunu yoktur.
+1. `supabase/migrations/` — `messages` tablosunda düz metin sütunu yoktur; `files` tablosunda ad sütunu yoktur.
 2. `deliver-message` Edge fonksiyonu gövdeyi loglamaz; yalnızca id + uzunluk yazar.
 3. `get_public_profile()` fonksiyonu beyaz listeli sütunlar döndürür; `users` tablosu RLS ile kendi satırına kilitlidir.
 4. `presence.last_seen_bucket` saatlik dilimdir (epoch/3600).
@@ -53,7 +53,7 @@ Bu belge "E2EE" etiketinin neyi kapsadığını, neyi kapsamadığını alan ala
 - **Kesin Gizlilik Modu (Fail-Closed / Kill-Switch):** Tor/Proxy bağlantısı kesildiğinde uygulamanın doğrudan açık internete (clear-net) çıkış yapmasını engelleyerek gerçek IP sızıntılarını önler.
 - **Sistem Seviyesi VPN:** Veilanon'un Tor/Proxy modu uygulama kapsamlıdır. Bilgisayarın diğer yazılımlarının tüm trafiğini korumak için sistem seviyesinde WireGuard/OpenVPN istemcisi gereklidir; Veilanon profil yapılandırma rehberliği sunar.
 - **Trafik analizi direnci (padding):** planlanmıştır, v1'de yoktur (THREAT_MODEL A2).
-- **Anonimlik ve Meta Veri:** Tor kullanımı IP karartması sağlar; ancak hesap bazlı E2EE şifreleme ve Supabase oturum yapısı gereği kanallar ve hesap kimlikleri protokol seviyesinde ayrıştırılır.
+- **Anonimlik ve Meta Veri:** Tor kullanımı IP karartması sağlar; ancak hesap bazlı E2EE şifreleme ve self-hosted Supabase oturum yapısı gereği kanallar ve hesap kimlikleri protokol seviyesinde ayrıştırılır.
 
 ## 6. Denetlenebilirlik
 
@@ -65,7 +65,7 @@ Bu matris, kod ve şemayla birebir eşleşmelidir. Her sürümde SBOM + şema di
 Kullanıcının yazdığı düz metin **yalnızca** istemci belleğinde ve yerel şifreli mağazada bulunur. Kablodan ve sunucudan geçen tek şey: `channel_id`, `sender_device_id` (opak), `ciphertext`, `iv`, `schema_version`, zaman damgaları. Sunucunun bu akışta düz metin görme şansı mimari olarak sıfırdır.
 
 ### Dosya yükleme
-Dosya istemcide şifrelenir → R2'ye rastgele UUID anahtarla yüklenir → `files` tablosuna `r2_key` + `size_bytes` + `content_key_ciphertext` yazılır. Dosya adı sunucuya **hiçbir noktada** ulaşmaz; ad bilgisi yalnızca mesaj zarfının içinde (E2EE) taşınır.
+Dosya istemcide şifrelenir → Supabase Storage `files` bucket'ına rastgele UUID object path'iyle yüklenir → `files` tablosuna `r2_key` (storage path) + `size_bytes` + `content_key_ciphertext` yazılır. Dosya adı sunucuya **hiçbir noktada** ulaşmaz; ad bilgisi yalnızca mesaj zarfının içinde (E2EE) taşınır.
 
 ### Sesli/görüntülü oturum
 Faz 1: akış DTLS-SRTP ile taşımada şifrelidir; SFU içeriği çözebilir. Faz 2 (LiveKit e2ee-kit): içerik istemcide şifrelenir, SFU yalnızca şifreli paketleri yönlendirir. Aradaki fark kullanıcıya rozet ile gösterilir (bkz. bölüm 2).
@@ -95,13 +95,14 @@ Kendi algoritma yazmıyoruz (AD-1); kullandığımız kütüphaneler topluluk de
 
 ## 10. Değişiklik süreci
 
-Bu matriste herhangi bir değişiklik (örn. yeni metadata alanı) şunları gerektirir: aynı PR'da `DATA_INVENTORY.md` güncellemesi, `0001_initial.sql` veya yeni migration, ve THREAT_MODEL tablosunda karşılık satırı. "Unuttuk" kabul edilebilir bir açıklama değildir.
+Bu matriste herhangi bir değişiklik (örn. yeni metadata alanı) şunları gerektirir: aynı PR'da `DATA_INVENTORY.md` güncellemesi, `supabase/migrations/` altında yeni migration, ve THREAT_MODEL tablosunda karşılık satırı. "Unuttuk" kabul edilebilir bir açıklama değildir.
 
 ## 11. Belge sürümü
 
 | Sürüm | Tarih | Not |
 | --- | --- | --- |
 | 1.0 | 2026-08 | v1 matrisi; SFU Faz 1 durumu |
+| 1.1 | 2026-12 | Oracle Always Free self-hosted Supabase (Postgres 17 + Storage) ve sunucu-taraflı LiveKit token akışı; R2/Upstash/Qdrant kullanılmıyor |
 
 ## 12. Özet cümle (kullanıcıya söylenen)
 

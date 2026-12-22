@@ -1,9 +1,11 @@
 //! Media IPC commands — LiveKit voice/video coordination
-//! 
-//! SECURITY: LiveKit tokens are short-lived (2h) and room-scoped.
-//! Tokens are generated locally with the configured API key/secret and are
-//! NEVER logged. E2EE call keys are managed here — never exposed via IPC.
-//! If E2EE setup fails, the call DOES NOT proceed silently in fallback mode.
+//!
+//! SECURITY: LiveKit access tokens are short-lived, room-scoped and minted
+//! server-side by the `livekit-token` Edge Function after JWT + channel
+//! membership verification. The desktop client NEVER holds the LiveKit API
+//! secret. Tokens are NEVER logged. E2EE call keys are managed here - never
+//! exposed via IPC. If E2EE setup fails, the call DOES NOT proceed silently
+//! in fallback mode.
 
 use tauri::{Manager, State};
 use serde::{Deserialize, Serialize};
@@ -13,11 +15,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 
 use crate::state::AppState;
-use crate::config;
 use crate::error::{VeilError, VeilResult};
-
-const TOKEN_TTL_SECS: i64 = 2 * 60 * 60; // 2h
-const TOKEN_NBF_LEEWAY_SECS: i64 = 30;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,97 +58,88 @@ pub struct SetVideoDeviceInput {
     pub device_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct LiveKitVideoGrants {
-    room: String,
-    #[serde(rename = "roomJoin")]
-    room_join: bool,
-    #[serde(rename = "canPublish")]
-    can_publish: bool,
-    #[serde(rename = "canSubscribe")]
-    can_subscribe: bool,
-    #[serde(rename = "canPublishData")]
-    can_publish_data: bool,
+#[derive(Debug, Deserialize)]
+struct EdgeLiveKitToken {
+    token: String,
+    url: String,
 }
 
-#[derive(Serialize, Deserialize)]
-struct LiveKitClaims {
-    exp: usize,
-    nbf: usize,
-    iss: String,
-    sub: String,
-    /// Participant display identity used by the LiveKit client
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    metadata: Option<String>,
-    video: LiveKitVideoGrants,
+fn livekit_room_name(channel_id: &str) -> VeilResult<String> {
+    Uuid::parse_str(channel_id)
+        .map_err(|_| VeilError::InvalidInput("Invalid channel ID".into()))?;
+    Ok(format!("channel-{channel_id}"))
 }
 
-/// Generate a room-scoped HS256 token signed with the LiveKit API secret
-fn generate_livekit_token(
-    api_key: &str,
-    api_secret: &str,
-    identity: &str,
-    display_name: &str,
-    room_name: &str,
-    metadata: Option<String>,
-) -> VeilResult<String> {
-    use jsonwebtoken::{encode, EncodingKey, Header};
-
-    if api_key.is_empty() {
-        return Err(VeilError::NotConfigured("LiveKit API anahtarı yapılandırılmamış. .env dosyasını kontrol edin.".into()));
+fn validate_edge_livekit_token(token: String, url: String) -> VeilResult<(String, String)> {
+    if token.trim().is_empty() || url.trim().is_empty() {
+        return Err(VeilError::VoiceConnectionError);
     }
-    if api_secret.is_empty() {
-        return Err(VeilError::NotConfigured("LiveKit API gizli anahtarı yapılandırılmamış. .env dosyasını kontrol edin.".into()));
-    }
+    Ok((token, url))
+}
 
-    let now = chrono::Utc::now().timestamp();
-    let claims = LiveKitClaims {
-        exp: (now + TOKEN_TTL_SECS) as usize,
-        nbf: (now - TOKEN_NBF_LEEWAY_SECS) as usize,
-        iss: api_key.to_string(),
-        // Use identity (user UUID) as the sub — globally unique, safe for LiveKit
-        sub: identity.to_string(),
-        // Display name shown to other participants
-        name: display_name.to_string(),
-        metadata,
-        video: LiveKitVideoGrants {
-            room: room_name.to_string(),
-            room_join: true,
-            can_publish: true,
-            can_subscribe: true,
-            can_publish_data: true,
-        },
+/// Mint a LiveKit access token through the server-side `livekit-token` Edge
+/// Function. Fails closed when the server rejects the request (no local
+/// fallback signing).
+async fn mint_livekit_token(
+    channel_id: &str,
+    e2ee_scope_label: &str,
+    state: State<'_, AppState>,
+) -> VeilResult<LiveKitTokenResponse> {
+    let room_name = livekit_room_name(channel_id)?;
+
+    let edge_token: EdgeLiveKitToken = {
+        let network = state.network.read().await;
+        network
+            .api
+            .call_function(
+                "livekit-token",
+                &serde_json::json!({
+                    "channel_id": channel_id,
+                    "canPublish": true,
+                    "canSubscribe": true,
+                    "canPublishData": true,
+                }),
+            )
+            .await?
     };
+    let (token, livekit_url) =
+        validate_edge_livekit_token(edge_token.token, edge_token.url)?;
 
-    encode(
-        &Header::new(jsonwebtoken::Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(api_secret.as_bytes()),
-    )
-    .map_err(|e| {
-        tracing::error!("LiveKit token generation failed: {}", e);
-        VeilError::VoiceConnectionError
+    // Kanala ait MLS oturumu varsa (E2EE ses kanalı) oda anahtarı türet.
+    let mut is_e2ee = false;
+    let mut e2ee_scope = "transport-encrypted".to_string();
+    let mut e2ee_key = None;
+    let channel_is_e2ee: bool = {
+        let db = state.db.read().await;
+        db.query_row(
+            "SELECT is_e2ee FROM channels WHERE id = ?1",
+            rusqlite::params![channel_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+            != 0
+    };
+    if channel_is_e2ee {
+        if let Ok(Some(key)) = super::mls::mls_call_key(channel_id.to_string(), state.clone()).await {
+            is_e2ee = true;
+            e2ee_scope = e2ee_scope_label.to_string();
+            e2ee_key = Some(key);
+        }
+    }
+
+    Ok(LiveKitTokenResponse {
+        token,
+        url: livekit_url,
+        room_name,
+        is_e2ee,
+        e2ee_scope,
+        e2ee_key,
     })
 }
 
-fn livekit_config() -> (String, String, String) {
-    let url = config::var("VEILANON_LIVEKIT_URL").unwrap_or_default();
-    let key = config::var("VEILANON_LIVEKIT_API_KEY").unwrap_or_default();
-    let secret = config::var("VEILANON_LIVEKIT_API_SECRET").unwrap_or_default();
-    if url.is_empty() || key.is_empty() || secret.is_empty() {
-        tracing::warn!("LiveKit configuration incomplete: url={}, key_set={}, secret_set={}",
-            if url.is_empty() { "MISSING" } else { "ok" },
-            !key.is_empty(),
-            !secret.is_empty()
-        );
-    }
-    (url, key, secret)
-}
-
-/// Join a voice channel — token minted locally with the configured secret.
-/// E2EE kanallarında oda anahtarı MLS export secret'inden türetilir ve yalnızca
-/// IPC üzerinden istemciye verilir (sunucu anahtarı asla görmez).
+/// Join a voice channel. The LiveKit token is minted server-side; E2EE room
+/// keys are derived locally from the MLS export secret and never sent to the
+/// server.
 #[tauri::command]
 pub async fn join_voice_channel(
     input: JoinVoiceInput,
@@ -163,51 +152,12 @@ pub async fn join_voice_channel(
 
     info!("Joining voice channel '{}' for user: {} ({})", input.channel_id, identity.username, identity.id);
 
-    let (livekit_url, api_key, api_secret) = livekit_config();
-    if livekit_url.is_empty() {
-        return Err(VeilError::NotConfigured("Ses sunucusu (LiveKit) yapılandırılmamış. Yöneticiye başvurun.".into()));
-    }
-
-    let room_name = format!("channel-{}", input.channel_id);
-    // Use user UUID as identity (guaranteed unique), display_name for UI
-    let lk_identity = identity.id.to_string();
-    let display_name = if identity.display_name.is_empty() {
-        identity.username.clone()
-    } else {
-        identity.display_name.clone()
-    };
-    let accent_color = state.settings.read().await.accent_color.clone();
-    let metadata_json = serde_json::json!({
-        "avatarHash": identity.avatar_hash,
-        "avatar_hash": identity.avatar_hash,
-        "accentColor": accent_color.unwrap_or_else(|| "var(--veil-brand)".into()),
-        "themeColor": "var(--veil-brand)",
-    }).to_string();
-    let token = generate_livekit_token(&api_key, &api_secret, &lk_identity, &display_name, &room_name, Some(metadata_json))?;
-
-    // Kanala ait MLS oturumu varsa (E2EE ses kanalı) oda anahtarı türet.
-    let mut is_e2ee = false;
-    let mut e2ee_scope = "transport-encrypted".to_string();
-    let mut e2ee_key = None;
-    let _channel_uuid = Uuid::parse_str(&input.channel_id)
-        .map_err(|_| VeilError::InvalidInput("Invalid channel ID".into()))?;
-    {
-        let db = state.db.read().await;
-        let e2ee: i64 = db
-            .query_row(
-                "SELECT is_e2ee FROM channels WHERE id = ?1",
-                rusqlite::params![input.channel_id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if e2ee != 0 {
-            if let Ok(Some(key)) = super::mls::mls_call_key(input.channel_id.clone(), state.clone()).await {
-                is_e2ee = true;
-                e2ee_scope = "MLS media E2EE (odadaki herkes için uçtan uca)".to_string();
-                e2ee_key = Some(key);
-            }
-        }
-    }
+    let response = mint_livekit_token(
+        &input.channel_id,
+        "MLS media E2EE (odadaki herkes için uçtan uca)",
+        state.clone(),
+    )
+    .await?;
 
     // Ephemeral signal over realtime so non-connected users in the space can see who is in the voice channel
     let realtime = state.network.read().await.realtime.clone();
@@ -221,14 +171,7 @@ pub async fn join_voice_channel(
         "avatar_hash": identity.avatar_hash,
     }));
 
-    Ok(LiveKitTokenResponse {
-        token,
-        url: livekit_url,
-        room_name,
-        is_e2ee,
-        e2ee_scope,
-        e2ee_key,
-    })
+    Ok(response)
 }
 
 /// Leave the current voice channel
@@ -254,44 +197,7 @@ pub async fn get_livekit_token(
 ) -> Result<LiveKitTokenResponse, VeilError> {
     let identity = state.get_or_restore_identity().await.ok_or(VeilError::Unauthenticated)?;
 
-    let room_name = format!("channel-{}", input.channel_id);
-    let (livekit_url, api_key, api_secret) = livekit_config();
-    if livekit_url.is_empty() {
-        return Err(VeilError::NotConfigured("Ses sunucusu (LiveKit) yapılandırılmamış.".into()));
-    }
-    let lk_identity = identity.id.to_string();
-    let display_name = if identity.display_name.is_empty() {
-        identity.username.clone()
-    } else {
-        identity.display_name.clone()
-    };
-    let accent_color = state.settings.read().await.accent_color.clone();
-    let metadata_json = serde_json::json!({
-        "avatarHash": identity.avatar_hash,
-        "avatar_hash": identity.avatar_hash,
-        "accentColor": accent_color.unwrap_or_else(|| "var(--veil-brand)".into()),
-        "themeColor": "var(--veil-brand)",
-    }).to_string();
-    let token = generate_livekit_token(&api_key, &api_secret, &lk_identity, &display_name, &room_name, Some(metadata_json))?;
-
-    let mut is_e2ee = false;
-    let mut e2ee_key = None;
-    {
-        let db = state.db.read().await;
-        let e2ee: i64 = db
-            .query_row(
-                "SELECT is_e2ee FROM channels WHERE id = ?1",
-                rusqlite::params![input.channel_id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if e2ee != 0 {
-            if let Ok(Some(key)) = super::mls::mls_call_key(input.channel_id.clone(), state.clone()).await {
-                is_e2ee = true;
-                e2ee_key = Some(key);
-            }
-        }
-    }
+    let response = mint_livekit_token(&input.channel_id, "MLS media E2EE", state.clone()).await?;
 
     // Ephemeral signal over realtime so non-connected users in the space can see who is in the voice channel
     let network = state.network.read().await;
@@ -305,14 +211,7 @@ pub async fn get_livekit_token(
         "avatar_hash": identity.avatar_hash,
     }));
 
-    Ok(LiveKitTokenResponse {
-        token,
-        url: livekit_url,
-        room_name,
-        is_e2ee,
-        e2ee_scope: if is_e2ee { "MLS media E2EE".into() } else { "transport-encrypted".into() },
-        e2ee_key,
-    })
+    Ok(response)
 }
 
 /// Start screen sharing — requires explicit OS permission grant
@@ -519,39 +418,33 @@ pub async fn read_image_as_base64(path: String) -> Result<String, VeilError> {
 mod tests {
     use super::*;
 
-    fn decode_claims(token: &str) -> LiveKitClaims {
-        use jsonwebtoken::{decode, DecodingKey, Validation};
-        let data = decode::<LiveKitClaims>(
-            token,
-            &DecodingKey::from_secret(b"test-secret"),
-            &Validation::new(jsonwebtoken::Algorithm::HS256),
+    #[test]
+    fn livekit_api_secret_is_not_embedded_at_compile_time() {
+        assert!(
+            option_env!("VEILANON_LIVEKIT_API_SECRET_OBF").is_none(),
+            "LiveKit API secret must never be embedded in the desktop binary"
+        );
+    }
+
+    #[test]
+    fn voice_room_name_is_derived_from_channel_id() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        assert_eq!(livekit_room_name(id).unwrap(), format!("channel-{id}"));
+        assert!(matches!(livekit_room_name("not-a-uuid"), Err(VeilError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn edge_token_response_requires_token_and_url() {
+        let ok = validate_edge_livekit_token(
+            "token-value".to_string(),
+            "wss://livekit.example".to_string(),
         )
-        .expect("token must verify with the same secret");
-        data.claims
-    }
+        .expect("valid token response");
+        assert_eq!(ok.0, "token-value");
+        assert_eq!(ok.1, "wss://livekit.example");
 
-    #[test]
-    fn livekit_token_is_room_scoped_and_time_bounded() {
-        let now = chrono::Utc::now().timestamp();
-        let token =
-            generate_livekit_token("api-key", "test-secret", "alice-uuid", "Alice", "channel-abc", None).unwrap();
-
-        let claims = decode_claims(&token);
-        assert_eq!(claims.iss, "api-key");
-        assert_eq!(claims.sub, "alice-uuid");
-        assert_eq!(claims.name, "Alice");
-        assert_eq!(claims.video.room, "channel-abc");
-        assert!(claims.video.room_join);
-        assert!(claims.video.can_publish);
-        assert!(claims.video.can_subscribe);
-        assert!(claims.nbf <= now as usize);
-        assert!(claims.exp >= now as usize + TOKEN_TTL_SECS as usize - 5);
-    }
-
-    #[test]
-    fn livekit_token_rejects_missing_config() {
-        let err = generate_livekit_token("", "", "alice-uuid", "Alice", "room-1", None).unwrap_err();
-        assert!(matches!(err, VeilError::NotConfigured(_)));
+        assert!(validate_edge_livekit_token(String::new(), "wss://x".into()).is_err());
+        assert!(validate_edge_livekit_token("t".into(), "  ".into()).is_err());
     }
 
     fn temp_media_dir() -> std::path::PathBuf {

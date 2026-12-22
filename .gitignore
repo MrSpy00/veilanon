@@ -12,6 +12,8 @@
 .env.test.local
 .env.production.local
 !.env.example
+# Oracle self-hosted server env template (placeholders only; real .env.veilanon stays ignored)
+!infra/oracle/.env.veilanon.example
 secrets/
 credentials/
 keys/

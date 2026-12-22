@@ -79,8 +79,7 @@ openmls_memory_storage = "0.5.0"
 openmls_traits = "0.5.0"
 tls_codec = "0.4.2"
 
-# ── LiveKit JWT (HS256) ───────────────────────────────────────────────────────
-jsonwebtoken = "9"
+# LiveKit JWT minting lives server-side in the `livekit-token` Edge Function.
 
 # ── Encrypted Local Database ──────────────────────────────────────────────────
 # SQLCipher (vendored OpenSSL) requires perl/nasm and is not portable to all

@@ -39,7 +39,6 @@ fn embedded(key: &str) -> Option<String> {
         "VEILANON_SUPABASE_DB_URL" => option_env!("VEILANON_SUPABASE_DB_URL_OBF"),
         "VEILANON_LIVEKIT_URL" => option_env!("VEILANON_LIVEKIT_URL_OBF"),
         "VEILANON_LIVEKIT_API_KEY" => option_env!("VEILANON_LIVEKIT_API_KEY_OBF"),
-        "VEILANON_LIVEKIT_API_SECRET" => option_env!("VEILANON_LIVEKIT_API_SECRET_OBF"),
         "VEILANON_R2_ACCOUNT_ID" => option_env!("VEILANON_R2_ACCOUNT_ID_OBF"),
         "VEILANON_R2_ACCESS_KEY_ID" => option_env!("VEILANON_R2_ACCESS_KEY_ID_OBF"),
         "VEILANON_R2_SECRET_ACCESS_KEY" => option_env!("VEILANON_R2_SECRET_ACCESS_KEY_OBF"),
@@ -219,6 +218,14 @@ mod tests {
         assert!(var("VEILANON_SUPABASE_URL").is_some());
         assert!(configured("VEILANON_LIVEKIT_URL"));
         assert!(configured("VEILANON_LIVEKIT_API_KEY"));
+    }
+
+    #[test]
+    fn livekit_api_secret_is_never_embedded() {
+        assert!(
+            option_env!("VEILANON_LIVEKIT_API_SECRET_OBF").is_none(),
+            "LiveKit API secret must come from the server, never the binary"
+        );
     }
 
     #[test]

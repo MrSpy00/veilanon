@@ -187,21 +187,30 @@ veilanon; kullanıcı arayüzü, yerel Rust çekirdeği ve bulut adaptörleri ar
 │  Yerel Çekirdek (Rust / src-tauri)                                  │
 │  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ │
 │  │ Kriptografi  │ │ Yerel DB     │ │ Çevrim Dışı  │ │ Adaptörler   │ │
-│  │ (OpenMLS,    │ │ (SQLite +    │ │ Kuyruk       │ │ (Supabase,   │ │
-│  │  Double      │ │  AES-256-GCM)│ │  (Otomatik   │ │  LiveKit,    │ │
-│  │  Ratchet)    │ │              │ │  Yeniden Dene│ │  R2 Storage) │ │
+│  │ (OpenMLS,    │ │ (SQLite +    │ │ Kuyruk       │ │ (Supabase    │ │
+│  │  Double      │ │  AES-256-GCM)│ │  (Otomatik   │ │  Storage,    │ │
+│  │  Ratchet)    │ │              │ │  Yeniden Dene│ │  LiveKit)    │ │
 │  └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘ │
 └───────┬───────────────────┬───────────────────┬──────────────────────┘
         │ Şifreli Zarflar   │ Şifreli Dosyalar  │ Sinyalizasyon & Token
 ┌───────▼─────────┐ ┌───────▼─────────┐ ┌───────▼──────────────────────┐
 │ VERİ DÜZLEMİ    │ │ MEDYA DÜZLEMİ   │ │ KONTROL DÜZLEMİ              │
-│ Supabase        │ │ Cloudflare R2   │ │ Supabase Auth + Edge Funcs   │
-│ (PostgreSQL,    │ │ (Yalnızca Opak  │ │ (livekit-token, Realtime WS) │
-│  Yalnızca Çözüle│ │  Şifreli        │ │  + LiveKit Cloud SFU         │
-│  meyen Şifreli  │ │  Dosya          │ │                              │
-│  Zarflar)       │ │  Parçaları)     │ │                              │
+│ Oracle Always   │ │ Supabase Storage│ │ Self-hosted Supabase (Oracle)│
+│ Free'de self-   │ │ (Yalnızca Opak  │ │ Auth + Edge Funcs            │
+│ hosted PostgreSQL│ │  Şifreli Blob) │ │ (livekit-token, Realtime WS) │
+│ 17 (şifreli zarf│ │ + LiveKit SFU   │ │  + LiveKit Cloud SFU         │
+│ yalnızca)       │ │                 │ │                              │
 └─────────────────┘ └─────────────────┘ └──────────────────────────────┘
 ```
+
+Backend, Oracle Cloud Always Free üzerinde tek bir A1 VM'de self-hosted
+Supabase `self-hosted/v0.8.7` olarak `api.veilanon.com` adresinde çalışır;
+statik site `veilanon.com` Vercel'de kalır. LiveKit token'ları sunucudaki
+`livekit-token` Edge Function'ında imzalanır (LiveKit API secret masaüstü
+binary'sine gömülmez). Kurulum, yedekleme ve operasyon:
+[`infra/oracle/README.md`](infra/oracle/README.md). Cloudflare R2, Upstash ve
+Qdrant bu build'de kullanılmaz; R2/B2 yalnızca Oracle dışı şifreli yedek
+hedefi olarak önerilir.
 
 Teknik detaylar için belgeleri inceleyin:
 
@@ -213,7 +222,8 @@ Teknik detaylar için belgeleri inceleyin:
 | [`docs/CRYPTO_DECISIONS.md`](docs/CRYPTO_DECISIONS.md) | Tercih edilen kriptografik algoritmaların gerekçeleri |
 | [`docs/DATA_INVENTORY.md`](docs/DATA_INVENTORY.md) | Saklanan tüm alanların, şifrelemelerin ve saklama sürelerinin envanteri |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Tamamlanan aşamalar, sürüm geçmişi ve yol haritası |
-| [`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md) | Supabase veritabanı tabloları, RLS ve migrasyon rehberi |
+| [`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md) | Self-hosted Supabase (Oracle Always Free), RLS, migration ve LiveKit token rehberi |
+| [`infra/oracle/README.md`](infra/oracle/README.md) | Oracle Always Free VM kurulumu, DNS, güvenlik, yedek/restore, secret rotasyonu ve cutover runbook'u |
 | [`docs/BOT_API.md`](docs/BOT_API.md) | Bot manifestoları ve webhook entegrasyon kuralları |
 | [`docs/DISCORD_BRIDGE.md`](docs/DISCORD_BRIDGE.md) | Discord webhook köprüleme kuralları ve gizlilik etiketleri |
 | [`TEST_INFRA.md`](TEST_INFRA.md) | Otomatik E2E, Rust birim ve TypeScript test altyapısı |
@@ -450,20 +460,30 @@ veilanon is structured with strict separation between UI, native Rust core, and 
 │  Native Core (Rust / src-tauri)                                      │
 │  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ │
 │  │ Cryptography │ │ Local Store  │ │ Offline Queue│ │ Adapters     │ │
-│  │ (OpenMLS,    │ │ (SQLite +    │ │ (Auto-flush &│ │ (Supabase,   │ │
-│  │  Double      │ │  AES-256-GCM)│ │  Retry Loop) │ │  LiveKit,    │ │
-│  │  Ratchet)    │ │              │ │              │ │  R2 Storage) │ │
+│  │ (OpenMLS,    │ │ (SQLite +    │ │ (Auto-flush &│ │ (Supabase    │ │
+│  │  Double      │ │  AES-256-GCM)│ │  Retry Loop) │ │  Storage,    │ │
+│  │  Ratchet)    │ │              │ │              │ │  LiveKit)    │ │
 │  └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘ │
 └───────┬───────────────────┬───────────────────┬──────────────────────┘
         │ Encrypted Envelopes│ Encrypted Blobs   │ Signaling / Tokens
 ┌───────▼─────────┐ ┌───────▼─────────┐ ┌───────▼──────────────────────┐
 │ DATA PLANE      │ │ MEDIA PLANE     │ │ CONTROL PLANE                │
-│ Supabase        │ │ Cloudflare R2   │ │ Supabase Auth + Edge Funcs   │
-│ (PostgreSQL,    │ │ (Opaque File    │ │ (livekit-token, Realtime WS) │
-│  Ciphertext Only│ │  Blobs Only)    │ │  + LiveKit Cloud SFU         │
-│  Envelopes)     │ │  Chunks)        │ │                              │
+│ Self-hosted     │ │ Supabase Storage│ │ Self-hosted Supabase         │
+│ PostgreSQL 17   │ │ (Opaque Encrypted│ │ (Oracle Always Free)        │
+│ on Oracle Always│ │  Blobs) +       │ │ Auth + Edge Funcs            │
+│ Free (Ciphertext│ │ LiveKit SFU     │ │ (livekit-token, Realtime WS) │
+│ Only Envelopes) │ │                 │ │  + LiveKit Cloud SFU         │
 └─────────────────┘ └─────────────────┘ └──────────────────────────────┘
 ```
+
+The backend runs as self-hosted Supabase `self-hosted/v0.8.7` on a single
+Oracle Cloud Always Free A1 VM at `api.veilanon.com`; the static site stays on
+Vercel. LiveKit access tokens are signed server-side by the `livekit-token`
+Edge Function, so the LiveKit API secret is never embedded in the desktop
+binary. Cloudflare R2, Upstash and Qdrant are not used by this build; R2/B2 is
+only a recommended off-Oracle encrypted backup target. See
+[`infra/oracle/README.md`](infra/oracle/README.md) for the provisioning,
+backup/restore and secret-rotation runbook.
 
 For complete technical specifications, review the documentation:
 
@@ -475,7 +495,8 @@ For complete technical specifications, review the documentation:
 | [`docs/CRYPTO_DECISIONS.md`](docs/CRYPTO_DECISIONS.md) | Decision log for audited cryptographic primitives |
 | [`docs/DATA_INVENTORY.md`](docs/DATA_INVENTORY.md) | Exhaustive inventory of every stored field, encryption, and retention |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Completed milestones, release history, and architectural backlog |
-| [`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md) | Production control-plane migrations and deployment guide |
+| [`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md) | Self-hosted Supabase (Oracle Always Free), RLS, migrations and LiveKit token guide |
+| [`infra/oracle/README.md`](infra/oracle/README.md) | Oracle Always Free VM setup, DNS, security, backup/restore, secret rotation and cutover runbook |
 | [`docs/BOT_API.md`](docs/BOT_API.md) | Bot platform manifests and webhook integration standards |
 | [`docs/DISCORD_BRIDGE.md`](docs/DISCORD_BRIDGE.md) | Webhook-only Discord bridging rules and privacy labels |
 | [`TEST_INFRA.md`](TEST_INFRA.md) | Automated E2E, Rust unit, and TypeScript verification suites |

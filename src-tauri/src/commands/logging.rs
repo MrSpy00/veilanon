@@ -99,7 +99,7 @@ pub async fn get_diagnostics(state: State<'_, AppState>) -> VeilResult<Diagnosti
             } else { true }
         } else { true }
     } else { false };
-    let livekit_configured = config::configured("VEILANON_LIVEKIT_URL") && config::configured("VEILANON_LIVEKIT_API_KEY") && config::configured("VEILANON_LIVEKIT_API_SECRET");
+    let livekit_configured = config::configured("VEILANON_LIVEKIT_URL") && config::configured("VEILANON_LIVEKIT_API_KEY");
     let r2_configured = config::configured("VEILANON_R2_ACCOUNT_ID") && config::configured("VEILANON_R2_BUCKET");
 
     let database_size_bytes = std::fs::metadata(

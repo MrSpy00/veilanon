@@ -1,0 +1,78 @@
+# veilanon — Oracle Always Free hardening layer for Supabase self-hosted v0.8.7
+# Layered after upstream docker-compose.yml and docker-compose.caddy.yml:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.caddy.yml:docker-compose.veilanon.yml
+#
+# Goals:
+#   * Never publish Supavisor (5432/6543) or the API gateway (8000) on the host.
+#   * Only Caddy exposes 80/443 (+ UDP 443) to the internet.
+#   * Keep the whole stack comfortably inside the 12 GB A1 VM with headroom for OS.
+#   * Bound container logs so a 150 GB boot volume cannot fill with json logs.
+#   * Inject LiveKit server credentials into the functions container only.
+
+x-veilanon-logging: &veilanon-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  api-gw:
+    # Host port 8000 is already removed by docker-compose.caddy.yml; reset again
+    # so a mis-ordered COMPOSE_FILE can never expose the gateway directly.
+    ports: !reset []
+    logging: *veilanon-logging
+    mem_limit: 256m
+
+  auth:
+    logging: *veilanon-logging
+    mem_limit: 384m
+
+  rest:
+    logging: *veilanon-logging
+    mem_limit: 384m
+
+  realtime:
+    logging: *veilanon-logging
+    mem_limit: 1536m
+
+  storage:
+    logging: *veilanon-logging
+    mem_limit: 384m
+
+  imgproxy:
+    logging: *veilanon-logging
+    mem_limit: 384m
+
+  meta:
+    logging: *veilanon-logging
+    mem_limit: 384m
+
+  studio:
+    logging: *veilanon-logging
+    mem_limit: 512m
+
+  functions:
+    logging: *veilanon-logging
+    mem_limit: 1g
+    environment:
+      # Server-side only. The desktop client never receives these.
+      LIVEKIT_URL: ${LIVEKIT_URL}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      LIVEKIT_TOKEN_TTL_SECONDS: ${LIVEKIT_TOKEN_TTL_SECONDS:-7200}
+
+  db:
+    logging: *veilanon-logging
+    mem_limit: 4g
+    shm_size: 256m
+
+  supavisor:
+    logging: *veilanon-logging
+    mem_limit: 384m
+    # Upstream publishes 5432 and 6543 on the host. Postgres/pooler must stay
+    # private to the Docker network; migrations/backups run via `docker compose exec`.
+    ports: !reset []
+
+  caddy:
+    logging: *veilanon-logging
+    mem_limit: 128m

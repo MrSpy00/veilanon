@@ -24,25 +24,32 @@ Bu belge veilanon'un katmanlı mimarisini, güven sınırlarını ve bileşen de
         │ şifreli zarf      │ şifreli blob      │ sinyalleme
 ┌───────▼─────────┐ ┌───────▼─────────┐ ┌───────▼──────────────────────┐
 │ VERİ DÜZLEMİ    │ │ MEDYA DÜZLEMİ   │ │ KONTROL DÜZLEMİ               │
-│ Supabase        │ │ R2 + Upstash    │ │ Supabase Auth + Edge Fn'ler   │
-│ (Postgres,      │ │ (blob + varlık) │ │ (deliver-message,             │
-│  yalnızca       │ │                 │ │  livekit-token) + LiveKit     │
-│  şifreli metin) │ │                 │ │                               │
+│ Oracle Always   │ │ Supabase Storage│ │ Self-hosted Supabase (Oracle) │
+│ Free üzerinde   │ │ (şifreli blob)  │ │ Auth + PostgREST + Realtime + │
+│ self-hosted      │ │ + LiveKit Cloud │ │ Edge Fn'ler (deliver-message, │
+│ PostgreSQL 17    │ │ SFU             │ │ livekit-token) + LiveKit SFU  │
+│ (şifreli zarf)   │ │                 │ │                               │
 └─────────────────┘ └─────────────────┘ └───────────────────────────────┘
 ```
+
+Kontrol düzlemi Oracle Cloud Always Free üzerindeki tek A1 VM'de
+(`api.veilanon.com`) self-hosted Supabase `self-hosted/v0.8.7` olarak çalışır;
+kurulum ve operasyon `infra/oracle/README.md`'dedir. Statik site
+`veilanon.com` Vercel'de kalır.
 
 ## 2. Düzlemler ve güven sınırları
 
 ### Kontrol düzlemi (Control plane)
-- **Ne yapar:** Auth (Supabase Auth), üyelik doğrulama, davetler, varlık (presence) kovası, LiveKit token düzenleme, `deliver-message` ile şifreli zarf alımı.
+- **Ne yapar:** Auth (GoTrue), üyelik doğrulama, davetler, varlık (presence) kovası, LiveKit token düzenleme, `deliver-message` ile şifreli zarf alımı. Oracle Always Free üzerinde tek A1 VM'de self-hosted Supabase yığını (`api.veilanon.com`): Postgres 17, GoTrue, PostgREST, Realtime, Storage, Edge Functions, Caddy (TLS) ve iç API gateway.
 - **Güven varsayımı:** Düzlem **güvenilmezdir**. Yalnızca şifreli zarfları ve metadata'yı görür. Düzlemi işleten operatör (aegisSoft veya self-host eden topluluk) içerik düzeyinde **hiçbir şey** okuyamaz.
 - **Sınır:** İstemci → düzlem geçişi daima AES-256-GCM zarfıdır; düzlem → istemci geçişi daima imzalı (Ed25519) metadata'dır.
 
 ### Veri düzlemi (Data plane)
-- Mesaj gövdeleri (ciphertext) Postgres'te; dosya blob'ları R2'de (istemci tarafında şifreli) tutulur. R2 anahtarları anlamsız UUID'lerdir — dosya adı asla saklanmaz.
+- Mesaj gövdeleri (ciphertext) self-hosted Postgres 17'de tutulur. Dosya, avatar ve banner blob'ları Supabase Storage bucket'larında (`files`, `avatars`, `banners`) istemci tarafında AES-256-GCM ile şifrelenmiş olarak durur; dosya anahtarları rastgele UUID'dir — dosya adı asla saklanmaz. `files.r2_key` sütun adı geriye dönük uyumluluk için korunmuştur; değer aslında Supabase Storage object path'idir.
+- Cloudflare R2, Upstash Redis ve Qdrant bu build'de **kullanılmaz** (`.env.example`'da rezerve anahtarlar olarak durur). R2/B2 yalnızca Oracle dışı şifreli yedek hedefi olarak önerilir (`rclone crypt`).
 
 ### Medya düzlemi (Media plane)
-- Ses/görüntü/ekran paylaşımı LiveKit SFU üzerinden akar. Tokenlar `livekit-token` Edge fonksiyonu ile HS256 imzalanır ve 6 saat geçerlidir; token alabilmek için mekân üyeliği şarttır. LiveKit E2EE anahtar yönetimi için bkz. `CRYPTO_DECISIONS.md`.
+- Ses/görüntü/ekran paylaşımı LiveKit Cloud SFU üzerinden akar. Token'lar `livekit-token` Edge Function tarafından **sunucu tarafında** HS256 imzalanır (varsayılan TTL 2 saat, üst sınır 6 saat); LiveKit API secret masaüstü istemcisine gömülmez. Token alabilmek için kanal üyeliği şarttır: space kanallarında `memberships`, DM/group DM kanallarında (`space_id IS NULL`) `channel_members`. Oda adı sunucuda `channel-{channel_id}` olarak türetilir; `sub` = kullanıcı UUID'si, `name` = görünen ad, `metadata` = avatar/accent bilgisi. E2EE oda anahtarı MLS export secret'inden istemcide türetilir ve sunucuya gitmez. LiveKit E2EE anahtar yönetimi için bkz. `CRYPTO_DECISIONS.md`.
 
 ## 3. Güven sınırları (trust boundaries) — özet tablo
 
@@ -50,10 +57,10 @@ Bu belge veilanon'un katmanlı mimarisini, güven sınırlarını ve bileşen de
 | --- | --- | --- | --- |
 | UI (WebView) → Rust çekirdek | komutlar, olaylar | süreç içi IPC | Tauri `invoke` allowlist'i (capabilities) |
 | Rust → yerel SQLite | düz metin mesajlar | AES-256-GCM (uygulama katmanı) | anahtar yalnız Rust'ta |
-| Rust → Supabase | zarf (ciphertext+iv) | AES-256-GCM | — (sunucu çözemez) |
-| Rust → R2 | şifreli blob | AES-256-GCM | — (sunucu çözemez) |
-| Rust → LiveKit | medya akışı | DTLS-SRTP (standart) | LiveKit tokeni |
-| Edge Fn → Postgres | JWT claim'leri | — | RLS politikaları |
+| Rust → Supabase (self-hosted) | zarf (ciphertext+iv) | AES-256-GCM | — (sunucu çözemez) |
+| Rust → Supabase Storage | şifreli blob | AES-256-GCM | — (sunucu çözemez) |
+| Rust → LiveKit Cloud | medya akışı | DTLS-SRTP + MLS E2EE (E2EE kanallarda) | LiveKit tokeni (Edge Function'da imzalanır) |
+| Edge Fn → Postgres | JWT claim'leri | — | RLS politikaları + kanal üyeliği kontrolü |
 
 ## 4. IPC yüzeyi
 
@@ -69,18 +76,18 @@ WebView içinde çalışan JS'in kriptografik anahtar erişimi yoktur; XSS riski
 
 ## 5. Bileşen değiştirilebilirliği
 
-Tüm dış servisler Rust tarafında trait arkasındadır. Her adaptörün ücretsiz katman (free tier) eşleniği vardır:
+Tüm dış servisler Rust tarafında trait arkasındadır. Varsayılan kurulum ücretsiz katmanlarla çalışır:
 
-| Bileşen | Varsayılan | Değiştirme yolu | Ücretsiz katman eşleniği |
+| Bileşen | Varsayılan | Değiştirme yolu | Ücretsiz katman / not |
 | --- | --- | --- | --- |
-| Control plane | Supabase | `ControlPlane` trait | Supabase free tier; yerel yalnız mod (degrade) |
-| Postgres | Supabase DB | aynı trait üzerinden self-host Postgres 15 | — (Supabase free) |
-| Auth | Supabase Auth | OIDC adaptörü (Keycloak vb.) | Supabase free (50k MAU) |
-| Blob | Cloudflare R2 | `BlobStore` trait (S3 uyumlu) | R2 free (10 GB) |
-| Realtime/varlık | Supabase Realtime | Upstash Redis pub/sub | Upstash free |
-| Medya | LiveKit Cloud | self-host LiveKit OSS | LiveKit free (50 GB) |
-| Hata izleme | Sentry | kapalı / kendi istatistik | Sentry free |
-| Vektör (ops.) | Qdrant Cloud | self-host Qdrant | Qdrant free |
+| Control plane | Oracle Always Free üzerinde self-hosted Supabase v0.8.7 (`api.veilanon.com`) | `ControlPlane` trait | Supabase self-hosted (2 OCPU / 12 GB A1 VM); yerel yalnız mod (degrade) |
+| Postgres | Self-hosted Supabase Postgres 17 (aynı VM) | aynı trait üzerinden harici Postgres | Always Free blok depolama (150 GB boot) |
+| Auth | Self-hosted GoTrue (Supabase Auth) | OIDC adaptörü (Keycloak vb.) | Aynı VM; e-posta autoconfirm (port 25 kapalı) |
+| Blob | Supabase Storage (`files`, `avatars`, `banners`) | `BlobStore` trait (S3 uyumlu) | Aynı VM diski; Oracle dışı yedek R2/B2 + rclone crypt |
+| Realtime/varlık | Self-hosted Supabase Realtime | Upstash Redis pub/sub (kullanılmıyor) | Aynı VM; Upstash rezerve |
+| Medya | LiveKit Cloud (Build ücretsiz plan) | self-host LiveKit OSS | 5.000 dk/ay, 50 GB/ay, 100 eşzamanlı; token sunucu Edge Function'da |
+| Hata izleme | Sentry | kapalı / kendi istatistik | Sentry free (opt-in) |
+| Vektör (ops.) | — (kullanılmıyor) | self-host Qdrant | Qdrant rezerve |
 
 Adaptör değiştirmek `src-tauri/src/adapters/` içindeki trait implementasyonunu değiştirmektir; üst katmanlar etkilenmez. Bu belgeye göre **infra yalnızca adaptörlerdir**, çekirdek koddan bağımsız yaşar.
 
